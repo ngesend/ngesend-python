@@ -52,8 +52,33 @@ from .webhooks import (
 )
 
 DEFAULT_BASE_URL = "https://api.ngesend.dev"
-SDK_VERSION = "0.1.0"
+SDK_VERSION = "0.1.1"
 DEFAULT_TIMEOUT = 30.0
+
+
+def _validate_base_url(raw_base: str) -> str:
+    parsed = urllib.parse.urlsplit(raw_base)
+    if parsed.scheme not in ("http", "https") or not parsed.netloc:
+        raise ValueError(
+            "Invalid base_url. Must be an absolute http:// or https:// URL."
+        )
+    return raw_base.rstrip("/")
+
+
+class _NoRedirectHandler(urllib.request.HTTPRedirectHandler):
+    def redirect_request(  # type: ignore[override]
+        self,
+        req: urllib.request.Request,
+        fp: Any,
+        code: int,
+        msg: str,
+        headers: Any,
+        newurl: str,
+    ) -> None:
+        return None
+
+
+_URLLIB_OPENER = urllib.request.build_opener(_NoRedirectHandler)
 
 
 def _read_env(name: str) -> Optional[str]:
@@ -131,9 +156,9 @@ def _serialize_send_email_payload(
 
     sender = src.get("from") if src.get("from") is not None else src.get("from_")
     recipient = src.get("to")
-    if sender is None:
+    if sender is None or (isinstance(sender, str) and not sender.strip()):
         raise ValueError("`from` (or `from_`) is required when sending an email")
-    if recipient is None:
+    if recipient is None or (isinstance(recipient, str) and not recipient.strip()):
         raise ValueError("`to` is required when sending an email")
 
     reply_to = (
@@ -256,9 +281,14 @@ def _urllib_transport(
     body: Optional[bytes],
     timeout: float,
 ) -> TransportResponse:
+    parsed = urllib.parse.urlsplit(url)
+    if parsed.scheme not in ("http", "https") or not parsed.netloc:
+        raise ValueError(
+            "Invalid request URL scheme. Only http:// and https:// are allowed."
+        )
     req = urllib.request.Request(url=url, data=body, headers=headers, method=method)
     try:
-        with urllib.request.urlopen(req, timeout=timeout) as resp:
+        with _URLLIB_OPENER.open(req, timeout=timeout) as resp:
             status = int(resp.status)
             resp_headers = {k: v for k, v in resp.headers.items()}
             raw_bytes = resp.read()
@@ -321,7 +351,7 @@ class _BaseClient:
             or DEFAULT_BASE_URL
         )
         self._api_key = resolved_key
-        self._base_url = raw_base.rstrip("/")
+        self._base_url = _validate_base_url(raw_base)
         self._default_headers = dict(headers) if headers else {}
         self._timeout = float(timeout) if timeout and timeout > 0 else DEFAULT_TIMEOUT
         self._raise_on_error = bool(raise_on_error)
@@ -340,10 +370,14 @@ class _BaseClient:
         req_headers: Dict[str, str] = {
             "Accept": "application/json",
             "User-Agent": f"ngesend-python/{SDK_VERSION}",
-            **self._default_headers,
         }
+        for key, val in self._default_headers.items():
+            if key.lower() != "authorization":
+                req_headers[key] = val
         if extra_headers:
-            req_headers.update(extra_headers)
+            for key, val in extra_headers.items():
+                if key.lower() != "authorization":
+                    req_headers[key] = val
         req_headers["Authorization"] = f"Bearer {self._api_key}"
 
         if idempotency_key and idempotency_key.strip():
@@ -378,7 +412,9 @@ class _BaseClient:
             retry_after: Optional[int] = None
             if retry_header is not None:
                 try:
-                    retry_after = int(retry_header.strip())
+                    parsed_retry = int(retry_header.strip())
+                    if parsed_retry >= 0:
+                        retry_after = parsed_retry
                 except ValueError:
                     retry_after = None
 
@@ -629,10 +665,15 @@ class EmailsResource:
             if src.get("scheduled_at") is not None
             else src.get("scheduledAt")
         )
+        normalized_dt = _normalize_datetime(raw_dt)
+        if not normalized_dt or (
+            isinstance(normalized_dt, str) and not normalized_dt.strip()
+        ):
+            raise ValueError("`scheduled_at` is required when updating an email")
         return self._client.request(
             "PATCH",
             f"/v1/emails/{safe_id}",
-            {"scheduled_at": _normalize_datetime(raw_dt)},
+            {"scheduled_at": normalized_dt},
             idempotency_key=idempotency_key,
             headers=headers,
             timeout=timeout,
@@ -1160,10 +1201,15 @@ class AsyncEmailsResource:
             if src.get("scheduled_at") is not None
             else src.get("scheduledAt")
         )
+        normalized_dt = _normalize_datetime(raw_dt)
+        if not normalized_dt or (
+            isinstance(normalized_dt, str) and not normalized_dt.strip()
+        ):
+            raise ValueError("`scheduled_at` is required when updating an email")
         return await self._client.request(
             "PATCH",
             f"/v1/emails/{safe_id}",
-            {"scheduled_at": _normalize_datetime(raw_dt)},
+            {"scheduled_at": normalized_dt},
             idempotency_key=idempotency_key,
             headers=headers,
             timeout=timeout,

@@ -100,7 +100,7 @@ def verify_webhook_signature(
     if not msg_id or not ts_raw or not sig_header:
         return False
 
-    if not ts_raw.isdigit():
+    if not ts_raw.isascii() or not ts_raw.isdigit():
         return False
     ts = int(ts_raw)
     if ts <= 0:

@@ -454,5 +454,61 @@ class TestNgesendAsync(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(ctx.exception.status_code, 401)
 
 
+class TestNgesendSecurityAndValidation(unittest.TestCase):
+    def test_rejects_non_http_base_url_schemes(self) -> None:
+        for bad_url in ("file:///etc/passwd", "ftp://example.com", "not-a-url"):
+            with self.assertRaises(ValueError):
+                Ngesend("ns_test_sec", base_url=bad_url)
+
+    def test_strips_lowercase_authorization_override_headers(self) -> None:
+        captured_headers: Dict[str, str] = {}
+
+        def mock_transport(
+            method: str,
+            url: str,
+            headers: Dict[str, str],
+            body: Optional[bytes],
+            timeout: float,
+        ) -> Tuple[int, Dict[str, str], bytes]:
+            captured_headers.update(headers)
+            return 200, {}, b"{}"
+
+        client = Ngesend(
+            "ns_live_real_key",
+            headers={"authorization": "Bearer leaked-override"},
+            transport=mock_transport,
+        )
+        client.emails.list(headers={"AUTHORIZATION": "Bearer another-override"})
+        auth_keys = [k for k in captured_headers if k.lower() == "authorization"]
+        self.assertEqual(auth_keys, ["Authorization"])
+        self.assertEqual(captured_headers["Authorization"], "Bearer ns_live_real_key")
+
+    def test_validation_guards_empty_sender_recipient_scheduled_at_and_negative_retry(self) -> None:
+        def neg_retry_transport(*_args: Any) -> Tuple[int, Dict[str, str], bytes]:
+            return 429, {"Retry-After": "-5"}, json.dumps({"message": "limited"}).encode("utf-8")
+
+        client = Ngesend("ns_test_val", raise_on_error=False, transport=neg_retry_transport)
+
+        with self.assertRaises(ValueError):
+            client.emails.send(from_="", to="a@example.com", subject="Hi", text="Hi")
+        with self.assertRaises(ValueError):
+            client.emails.send(from_="a@acme.dev", to="   ", subject="Hi", text="Hi")
+        with self.assertRaises(ValueError):
+            client.emails.update("em-1")
+
+        res = client.emails.list()
+        self.assertEqual(res["error"]["status_code"], 429)
+        self.assertNotIn("retry_after", res["error"])
+
+    def test_webhook_rejects_unicode_digits_in_timestamp(self) -> None:
+        for bad_ts in ("²", "١٢٣٤٥"):
+            headers = {
+                "webhook-id": "msg_unicode",
+                "webhook-timestamp": bad_ts,
+                "webhook-signature": "v1,AAAA",
+            }
+            self.assertFalse(verify_webhook_signature("{}", headers, "whsec_secret"))
+
+
 if __name__ == "__main__":
     unittest.main()
