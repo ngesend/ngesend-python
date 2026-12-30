@@ -52,7 +52,7 @@ from .webhooks import (
 )
 
 DEFAULT_BASE_URL = "https://api.ngesend.dev"
-SDK_VERSION = "0.1.1"
+SDK_VERSION = "1.0.0"
 DEFAULT_TIMEOUT = 30.0
 
 
